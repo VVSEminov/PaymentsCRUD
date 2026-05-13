@@ -1,0 +1,148 @@
+name: Build and Deploy Application
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'PaymentsCRUD/**'
+      - '.github/workflows/deploy-app.yml'
+  workflow_run:
+    workflows:
+      - Deploy Infrastructure
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      infra_run_id:
+        description: Optional infra workflow run id to consume; leave empty to use the latest successful infra run.
+        required: false
+        type: string
+
+env:
+  DOTNET_VERSION: '10.0.x'
+  IMAGE_NAME: paymentscrud
+
+permissions:
+  contents: read
+  id-token: write
+  actions: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Restore
+        run: dotnet restore PaymentsCRUD.slnx
+
+      - name: Build
+        run: dotnet build PaymentsCRUD.slnx --configuration Release --no-restore
+
+      - name: Test
+        run: dotnet test PaymentsCRUD.Tests/PaymentsCRUD.Tests.csproj --configuration Release --no-build
+
+  deploy:
+    runs-on: ubuntu-latest
+    needs: build
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve infra run id
+        id: infra-run
+        shell: bash
+        env:
+          INPUT_INFRA_RUN_ID: ${{ github.event.inputs.infra_run_id }}
+          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          if [ -n "${INPUT_INFRA_RUN_ID:-}" ]; then
+            echo "run_id=${INPUT_INFRA_RUN_ID}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_run" ] && [ -n "${WORKFLOW_RUN_ID:-}" ]; then
+            echo "run_id=${WORKFLOW_RUN_ID}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          RUN_ID=$(gh run list --workflow deploy-infra.yml --branch main --status success --limit 1 --json databaseId -q '.[0].databaseId')
+          if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
+            echo "Unable to locate a successful Deploy Infrastructure workflow run." >&2
+            exit 1
+          fi
+
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Download infra outputs
+        uses: actions/download-artifact@v4
+        with:
+          name: infra-outputs
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.infra-run.outputs.run_id }}
+          path: infra-artifacts
+
+      - name: Read infra outputs
+        id: infra
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os
+          with open('infra-artifacts/infra-outputs.json', 'r', encoding='utf-8') as f:
+              outputs = json.load(f)
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as ghout:
+              ghout.write(f"acrName={outputs['acrName']['value']}\n")
+              ghout.write(f"acrLoginServer={outputs['acrLoginServer']['value']}\n")
+              ghout.write(f"containerAppName={outputs['containerAppName']['value']}\n")
+              ghout.write(f"containerAppUrl={outputs['containerAppUrl']['value']}\n")
+              ghout.write(f"resourceGroupName={outputs['resourceGroupName']['value']}\n")
+          PY
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build and push image to ACR
+        id: build-image
+        uses: azure/cli@v2
+        with:
+          inlineScript: |
+            set -euo pipefail
+            ACR_LOGIN_SERVER="${{ steps.infra.outputs.acrLoginServer }}"
+            IMAGE_TAG="$ACR_LOGIN_SERVER/${{ env.IMAGE_NAME }}:${{ github.sha }}"
+            az acr build \
+              --registry "${{ steps.infra.outputs.acrName }}" \
+              --image "$IMAGE_TAG" \
+              --file "PaymentsCRUD/Dockerfile" \
+              "."
+            echo "imageTag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Update Container App image
+        uses: azure/cli@v2
+        with:
+          inlineScript: |
+            set -euo pipefail
+            az containerapp update \
+              --name "${{ steps.infra.outputs.containerAppName }}" \
+              --resource-group "${{ steps.infra.outputs.resourceGroupName }}" \
+              --image "${{ steps.build-image.outputs.imageTag }}" \
+              --ingress external \
+              --target-port 8080

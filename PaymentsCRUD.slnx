@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="PaymentsCRUD.Tests/PaymentsCRUD.Tests.csproj" Id="9a4c218f-899a-4a9b-986e-bf83c760c255" />
+  <Project Path="PaymentsCRUD/PaymentsCRUD.csproj" />
+</Solution>

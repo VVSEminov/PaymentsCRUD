@@ -1,0 +1,70 @@
+name: Deploy Infrastructure
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'infra/**'
+      - '.github/workflows/deploy-infra.yml'
+
+env:
+  AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+  BICEP_FILE: infra/main.bicep
+
+permissions:
+  contents: read
+  id-token: write
+  actions: read
+
+jobs:
+  deploy-infra:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy Bicep
+        id: deploy
+        uses: azure/cli@v2
+        with:
+          inlineScript: |
+            set -euo pipefail
+
+            DEPLOYMENT_NAME="paymentscrud-$(date +%Y%m%d%H%M%S)"
+            az deployment group create \
+              --name "$DEPLOYMENT_NAME" \
+              --resource-group "${{ env.AZURE_RESOURCE_GROUP }}" \
+              --template-file "${{ env.BICEP_FILE }}" \
+              --parameters acrName="${{ vars.ACR_NAME }}" \
+                           containerAppName="${{ vars.CONTAINER_APP_NAME }}" \
+                           containerAppEnvironmentName="${{ vars.CONTAINER_APP_ENVIRONMENT_NAME }}" \
+                           logAnalyticsName="${{ vars.LOG_ANALYTICS_NAME }}" \
+                           defaultConnectionString="${{ secrets.DEFAULT_CONNECTION_STRING }}" \
+              --query properties.outputs \
+              -o json > infra-outputs.json
+
+            python - <<'PY'
+            import json, os
+            with open('infra-outputs.json', 'r', encoding='utf-8') as f:
+                outputs = json.load(f)
+
+            with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as ghout:
+                for key in ['acrName', 'acrLoginServer', 'containerAppName', 'containerAppUrl', 'resourceGroupName']:
+                    ghout.write(f"{key}={outputs[key]['value']}\n")
+            PY
+
+      - name: Upload infra outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: infra-outputs
+          path: infra-outputs.json
+          if-no-files-found: error
