@@ -58,3 +58,6 @@ nunit-*.xml
 .vs
 /bin
 /obj
+.gitignore
+.dockerignore
+.github
