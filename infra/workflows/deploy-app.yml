@@ -2,7 +2,7 @@ name: Build and Deploy Application
 
 on:
   push:
-    branches:
+    branches-ignore:
       - main
     paths:
       - 'PaymentsCRUD/**'

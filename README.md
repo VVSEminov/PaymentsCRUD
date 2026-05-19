@@ -89,6 +89,24 @@ Swagger/OpenAPI is available when the app runs in development mode.
 - Swagger UI: `/swagger`
 - OpenAPI JSON: `/swagger/v1/swagger.json`
 
+## API versioning
+
+This solution uses URL segment versioning.
+
+Current routes follow the pattern:
+
+- `POST /api/v1/orders`
+- `GET /api/v1/orders/{publicId}`
+
+Versioning is configured so the API can evolve safely over time without breaking existing clients.
+
+Versioning choices used here:
+
+- default API version: `1.0`
+- version read from the URL path
+- Swagger documents generated per API version
+- stable v1 contract for current clients
+
 ## Getting started
 
 ### Prerequisites
@@ -147,10 +165,11 @@ PaymentsCRUD/
 
 1. A request enters the API controller.
 2. FluentValidation validates the request DTO.
-3. The controller calls the appropriate service.
-4. The service returns a `Result` or `Result<T>`.
-5. The controller converts that result into the correct HTTP response.
-6. Unexpected errors are handled by the exception middleware.
+3. The request route includes the API version.
+4. The controller calls the appropriate service.
+5. The service returns a `Result` or `Result<T>`.
+6. The controller converts that result into the correct HTTP response.
+7. Unexpected errors are handled by the exception middleware.
 
 ## Why this structure is useful
 

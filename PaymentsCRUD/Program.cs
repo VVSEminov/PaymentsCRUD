@@ -1,8 +1,12 @@
 using PaymentsCRUD.src.Shared.Infrastructure;
 using PaymentsCRUD.src.Api.Middleware;
+using PaymentsCRUD.src.Api.Swagger;
+using PaymentsCRUD.src.Shared;
 using FluentValidation;
 using FluentValidation.AspNetCore;
 using PaymentsCRUD.src.Modules.Orders.Validation;
+using Asp.Versioning;
+using Asp.Versioning.ApiExplorer;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -10,14 +14,19 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen(options =>
+builder.Services.AddApiVersioning(options =>
 {
-    options.SwaggerDoc("v1", new Microsoft.OpenApi.OpenApiInfo
-    {
-        Title = "PaymentsCRUD API",
-        Version = "v1"
-    });
+    options.DefaultApiVersion = ApiVersions.V1ApiVersion;
+    options.AssumeDefaultVersionWhenUnspecified = true;
+    options.ReportApiVersions = true;
+    options.ApiVersionReader = new UrlSegmentApiVersionReader();
+}).AddApiExplorer(options =>
+{
+    options.GroupNameFormat = "'v'VVV";
+    options.SubstituteApiVersionInUrl = true;
 });
+builder.Services.AddSwaggerGen();
+builder.Services.ConfigureOptions<ConfigureSwaggerOptions>();
 builder.Services.AddFluentValidationAutoValidation();
 builder.Services.AddValidatorsFromAssemblyContaining<CreateOrderRequestValidator>();
 builder.Services.AddAppDbContexts(builder.Configuration);
@@ -30,7 +39,7 @@ if (app.Environment.IsDevelopment())
     app.UseSwagger();
     app.UseSwaggerUI(options =>
     {
-        options.SwaggerEndpoint("/swagger/v1/swagger.json", "PaymentsCRUD API v1");
+        options.SwaggerEndpoint("/swagger/v1/swagger.json", $"PaymentsCRUD API v{ApiVersions.V1}");
         options.RoutePrefix = "swagger";
     });
 }

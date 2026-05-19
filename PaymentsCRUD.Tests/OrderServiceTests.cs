@@ -6,6 +6,7 @@ using PaymentsCRUD.src.Modules.Inventory.Services;
 using PaymentsCRUD.src.Modules.Orders.DTOs;
 using PaymentsCRUD.src.Modules.Orders.Infrastructure;
 using PaymentsCRUD.src.Modules.Orders.Services;
+using PaymentsCRUD.src.Modules.Orders.Validation;
 using PaymentsCRUD.src.Modules.Payments.Entities;
 using PaymentsCRUD.src.Modules.Payments.Infrastructure;
 using PaymentsCRUD.src.Modules.Payments.Services;
@@ -46,7 +47,7 @@ public class OrderServiceTests
     }
 
     [Fact]
-    public async Task CreateOrderAsync_WhenInventoryFails_MarksOrderFailed()
+    public async Task CreateOrderAsync_WhenInventoryFails_ReturnsUnexpectedFailure()
     {
         var orderContext = CreateOrdersContext();
         var generator = new FixedExternalIdGenerator("PUB-1");
@@ -62,12 +63,12 @@ public class OrderServiceTests
 
         var order = await orderContext.Orders.SingleAsync();
         Assert.True(result.IsFailure);
-        Assert.Equal(nameof(ResultError.Validation), result.Error!.Code);
+        Assert.Equal(nameof(ResultError.Unexpected), result.Error!.Code);
         Assert.Equal(OrderStatus.Pending, order.Status);
     }
 
     [Fact]
-    public async Task CreateOrderAsync_WhenPaymentFails_MarksOrderFailed()
+    public async Task CreateOrderAsync_WhenPaymentFails_ReturnsUnexpectedFailure()
     {
         var orderContext = CreateOrdersContext();
         var inventoryContext = CreateInventoryContext();
@@ -83,29 +84,25 @@ public class OrderServiceTests
         });
 
         var order = await orderContext.Orders.SingleAsync();
-        Assert.True(result.IsSuccess);
-        Assert.Equal(OrderStatus.PaymentProcessed, order.Status);
+        Assert.True(result.IsFailure);
+        Assert.Equal(nameof(ResultError.Unexpected), result.Error!.Code);
+        Assert.Equal(OrderStatus.Pending, order.Status);
     }
 
     [Fact]
-    public async Task CreateOrderAsync_RejectsInvalidRequest()
+    public void CreateOrderRequestValidator_RejectsInvalidRequest()
     {
-        var orderContext = CreateOrdersContext();
-        var inventoryContext = CreateInventoryContext();
-        var paymentContext = CreatePaymentsContext();
-        var generator = new FixedExternalIdGenerator("PUB-1");
-        var inventoryService = new InventoryService(NullLogger<InventoryService>.Instance, inventoryContext, generator);
-        var paymentService = new PaymentService(NullLogger<PaymentService>.Instance, paymentContext, generator);
-        var service = new OrderService(NullLogger<OrderService>.Instance, orderContext, inventoryService, paymentService, generator);
+        var validator = new CreateOrderRequestValidator();
 
-        var result = await service.CreateOrderAsync(new CreateOrderRequest
+        var result = validator.Validate(new CreateOrderRequest
         {
             CustomerId = "",
             TotalAmount = -1
         });
 
-        Assert.True(result.IsFailure);
-        Assert.Equal(nameof(ResultError.Validation), result.Error!.Code);
+        Assert.False(result.IsValid);
+        Assert.Contains(result.Errors, error => error.PropertyName == nameof(CreateOrderRequest.CustomerId));
+        Assert.Contains(result.Errors, error => error.PropertyName == nameof(CreateOrderRequest.TotalAmount));
     }
 
     private static OrdersDbContext CreateOrdersContext()

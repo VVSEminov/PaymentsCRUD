@@ -1,12 +1,15 @@
+using PaymentsCRUD.src.Api.Results;
+using Asp.Versioning;
 using Microsoft.AspNetCore.Mvc;
 using PaymentsCRUD.src.Modules.Orders.DTOs;
 using PaymentsCRUD.src.Modules.Orders.Services;
-using PaymentsCRUD.src.Api.Results;
+using PaymentsCRUD.src.Shared;
 
 namespace PaymentsCRUD.src.Api.Controllers
 {
     [ApiController]
-    [Route("api/[controller]")]
+    [ApiVersion(ApiVersions.V1)]
+    [Route("api/v{version:apiVersion}/[controller]")]
     public class OrdersController : ControllerBase
     {
         private readonly ILogger<OrdersController> _logger;
@@ -25,7 +28,7 @@ namespace PaymentsCRUD.src.Api.Controllers
 
             var result = await _orderService.CreateOrderAsync(request);
 
-            return this.ToActionResult(result, publicId => CreatedAtAction(nameof(Get), new { publicId }, new { publicId }));
+            return this.ToActionResult(result, publicId => this.CreatedAtVersionedAction(nameof(Get), new { publicId }, new { publicId }));
         }
 
         [HttpGet("{publicId}")]
