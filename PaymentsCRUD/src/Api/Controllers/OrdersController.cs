@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using PaymentsCRUD.src.Modules.Orders.DTOs;
 using PaymentsCRUD.src.Modules.Orders.Services;
+using PaymentsCRUD.src.Api.Results;
 
 namespace PaymentsCRUD.src.Api.Controllers
 {
@@ -18,32 +19,27 @@ namespace PaymentsCRUD.src.Api.Controllers
         }
 
         [HttpPost]
-        public async Task<ActionResult<string>> Create([FromBody] CreateOrderRequest request)
+        public async Task<IActionResult> Create([FromBody] CreateOrderRequest request)
         {
             _logger.LogInformation("Creating order");
 
-            var orderId = await _orderService.CreateOrderAsync(request);
+            var result = await _orderService.CreateOrderAsync(request);
 
-            return Ok(new { publicId = orderId });
+            return this.ToActionResult(result, publicId => CreatedAtAction(nameof(Get), new { publicId }, new { publicId }));
         }
 
         [HttpGet("{publicId}")]
-        public async Task<ActionResult<OrderResponse?>> Get([FromRoute] string publicId)
+        public async Task<IActionResult> Get([FromRoute] string publicId)
         {
             var result = await _orderService.GetOrderByPublicIdAsync(publicId);
 
-            if (result == null)
+            return this.ToActionResult(result, order => Ok(new OrderResponse
             {
-                return NotFound();
-            }
-
-            return Ok(new OrderResponse
-            {
-                PublicId = result.PublicId,
-                CustomerId = result.CustomerId,
-                TotalAmount = result.TotalAmount,
-                Status = result.Status
-            });
+                PublicId = order.PublicId,
+                CustomerId = order.CustomerId,
+                TotalAmount = order.TotalAmount,
+                Status = order.Status
+            }));
         }
     }
 }

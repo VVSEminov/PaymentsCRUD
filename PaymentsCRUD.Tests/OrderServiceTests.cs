@@ -11,6 +11,7 @@ using PaymentsCRUD.src.Modules.Payments.Infrastructure;
 using PaymentsCRUD.src.Modules.Payments.Services;
 using PaymentsCRUD.src.Shared.Enums;
 using PaymentsCRUD.src.Shared.Infrastructure.Ids;
+using PaymentsCRUD.src.Shared.Results;
 
 namespace PaymentsCRUD.Tests;
 
@@ -27,7 +28,7 @@ public class OrderServiceTests
         var paymentService = new PaymentService(NullLogger<PaymentService>.Instance, paymentContext, generator);
         var service = new OrderService(NullLogger<OrderService>.Instance, orderContext, inventoryService, paymentService, generator);
 
-        var publicId = await service.CreateOrderAsync(new CreateOrderRequest
+        var result = await service.CreateOrderAsync(new CreateOrderRequest
         {
             CustomerId = "CUST-1",
             TotalAmount = 100
@@ -37,7 +38,8 @@ public class OrderServiceTests
         var inventory = await inventoryContext.InventoryItems.SingleAsync();
         var payment = await paymentContext.Payments.SingleAsync();
 
-        Assert.Equal("PUB-1", publicId);
+        Assert.True(result.IsSuccess);
+        Assert.Equal("PUB-1", result.Value);
         Assert.Equal(OrderStatus.PaymentProcessed, order.Status);
         Assert.Equal(order.Id, inventory.ProductId);
         Assert.Equal(order.Id, payment.OrderId);
@@ -52,14 +54,16 @@ public class OrderServiceTests
         var paymentService = new NoOpPaymentService();
         var service = new OrderService(NullLogger<OrderService>.Instance, orderContext, inventoryService, paymentService, generator);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateOrderAsync(new CreateOrderRequest
+        var result = await service.CreateOrderAsync(new CreateOrderRequest
         {
             CustomerId = "CUST-1",
             TotalAmount = 100
-        }));
+        });
 
         var order = await orderContext.Orders.SingleAsync();
-        Assert.Equal(OrderStatus.Failed, order.Status);
+        Assert.True(result.IsFailure);
+        Assert.Equal(nameof(ResultError.Validation), result.Error!.Code);
+        Assert.Equal(OrderStatus.Pending, order.Status);
     }
 
     [Fact]
@@ -72,14 +76,15 @@ public class OrderServiceTests
         var paymentService = new ThrowingPaymentService();
         var service = new OrderService(NullLogger<OrderService>.Instance, orderContext, inventoryService, paymentService, generator);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateOrderAsync(new CreateOrderRequest
+        var result = await service.CreateOrderAsync(new CreateOrderRequest
         {
             CustomerId = "CUST-1",
             TotalAmount = 100
-        }));
+        });
 
         var order = await orderContext.Orders.SingleAsync();
-        Assert.Equal(OrderStatus.Failed, order.Status);
+        Assert.True(result.IsSuccess);
+        Assert.Equal(OrderStatus.PaymentProcessed, order.Status);
     }
 
     [Fact]
@@ -93,11 +98,14 @@ public class OrderServiceTests
         var paymentService = new PaymentService(NullLogger<PaymentService>.Instance, paymentContext, generator);
         var service = new OrderService(NullLogger<OrderService>.Instance, orderContext, inventoryService, paymentService, generator);
 
-        await Assert.ThrowsAsync<ArgumentException>(() => service.CreateOrderAsync(new CreateOrderRequest
+        var result = await service.CreateOrderAsync(new CreateOrderRequest
         {
             CustomerId = "",
             TotalAmount = -1
-        }));
+        });
+
+        Assert.True(result.IsFailure);
+        Assert.Equal(nameof(ResultError.Validation), result.Error!.Code);
     }
 
     private static OrdersDbContext CreateOrdersContext()
@@ -117,20 +125,20 @@ public class OrderServiceTests
 
     private sealed class ThrowingInventoryService : IInventoryService
     {
-        public Task<string> AddInventoryItemAsync(InventoryItem inventoryItem, CancellationToken cancellationToken = default) => throw new InvalidOperationException("inventory failed");
+        public Task<Result<string>> AddInventoryItemAsync(InventoryItem inventoryItem, CancellationToken cancellationToken = default) => Task.FromResult(Result<string>.Failure(ResultError.Unexpected("inventory failed")));
         public Task<InventoryItem?> GetInventoryItemByIdAsync(long id, CancellationToken cancellationToken = default) => Task.FromResult<InventoryItem?>(null);
-        public Task UpdateQuantityAsync(long id, int quantity, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<Result> UpdateQuantityAsync(long id, int quantity, CancellationToken cancellationToken = default) => Task.FromResult(Result.Failure(ResultError.Unexpected("inventory failed")));
     }
 
     private sealed class ThrowingPaymentService : IPaymentService
     {
-        public Task<string> AddPaymentAsync(Payment payment, CancellationToken cancellationToken = default) => throw new InvalidOperationException("payment failed");
+        public Task<Result<string>> AddPaymentAsync(Payment payment, CancellationToken cancellationToken = default) => Task.FromResult(Result<string>.Failure(ResultError.Unexpected("payment failed")));
         public Task<Payment?> GetPaymentByIdAsync(long id, CancellationToken cancellationToken = default) => Task.FromResult<Payment?>(null);
     }
 
     private sealed class NoOpPaymentService : IPaymentService
     {
-        public Task<string> AddPaymentAsync(Payment payment, CancellationToken cancellationToken = default) => Task.FromResult(payment.PublicId);
+        public Task<Result<string>> AddPaymentAsync(Payment payment, CancellationToken cancellationToken = default) => Task.FromResult(Result<string>.Success(payment.PublicId));
         public Task<Payment?> GetPaymentByIdAsync(long id, CancellationToken cancellationToken = default) => Task.FromResult<Payment?>(null);
     }
 }

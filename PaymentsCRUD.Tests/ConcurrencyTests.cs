@@ -11,6 +11,7 @@ using PaymentsCRUD.src.Modules.Payments.Infrastructure;
 using PaymentsCRUD.src.Modules.Payments.Services;
 using PaymentsCRUD.src.Shared.Enums;
 using PaymentsCRUD.src.Shared.Infrastructure.Ids;
+using PaymentsCRUD.src.Shared.Results;
 
 namespace PaymentsCRUD.Tests;
 
@@ -37,7 +38,9 @@ public class ConcurrencyTests
         Assert.NotNull(item);
         item!.Quantity = 7;
 
-        await service.UpdateQuantityAsync(item.Id, 7);
+        var result = await service.UpdateQuantityAsync(item.Id, 7);
+
+        Assert.True(result.IsSuccess);
 
         var stored = await context.InventoryItems.SingleAsync();
         Assert.Equal(7, stored.Quantity);
@@ -86,7 +89,9 @@ public class ConcurrencyTests
             new NoOpPaymentService(),
             new FixedExternalIdGenerator("PUB-X"));
 
-        await service.CompleteAsync(1);
+        var result = await service.CompleteAsync(1);
+
+        Assert.True(result.IsSuccess);
 
         var order = await orderContext.Orders.SingleAsync();
         Assert.Equal(OrderStatus.Completed, order.Status);
@@ -109,14 +114,14 @@ public class ConcurrencyTests
 
     private sealed class NoOpInventoryService : IInventoryService
     {
-        public Task<string> AddInventoryItemAsync(InventoryItem inventoryItem, CancellationToken cancellationToken = default) => Task.FromResult(inventoryItem.PublicId);
+        public Task<Result<string>> AddInventoryItemAsync(InventoryItem inventoryItem, CancellationToken cancellationToken = default) => Task.FromResult(Result<string>.Success(inventoryItem.PublicId));
         public Task<InventoryItem?> GetInventoryItemByIdAsync(long id, CancellationToken cancellationToken = default) => Task.FromResult<InventoryItem?>(null);
-        public Task UpdateQuantityAsync(long id, int quantity, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<Result> UpdateQuantityAsync(long id, int quantity, CancellationToken cancellationToken = default) => Task.FromResult(Result.Success());
     }
 
     private sealed class NoOpPaymentService : IPaymentService
     {
-        public Task<string> AddPaymentAsync(Payment payment, CancellationToken cancellationToken = default) => Task.FromResult(payment.PublicId);
+        public Task<Result<string>> AddPaymentAsync(Payment payment, CancellationToken cancellationToken = default) => Task.FromResult(Result<string>.Success(payment.PublicId));
         public Task<Payment?> GetPaymentByIdAsync(long id, CancellationToken cancellationToken = default) => Task.FromResult<Payment?>(null);
     }
 }

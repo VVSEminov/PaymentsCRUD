@@ -9,6 +9,7 @@ using PaymentsCRUD.src.Modules.Payments.Services;
 using System.Transactions;
 using PaymentsCRUD.src.Shared.Enums;
 using PaymentsCRUD.src.Shared.Infrastructure.Ids;
+using PaymentsCRUD.src.Shared.Results;
 
 namespace PaymentsCRUD.src.Modules.Orders.Services
 {
@@ -29,18 +30,9 @@ namespace PaymentsCRUD.src.Modules.Orders.Services
             _externalIdGenerator = externalIdGenerator;
         }
 
-        public async Task<string> CreateOrderAsync(CreateOrderRequest request, CancellationToken cancellationToken = default)
+        public async Task<Result<string>> CreateOrderAsync(CreateOrderRequest request, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(request);
-            if (string.IsNullOrWhiteSpace(request.CustomerId))
-            {
-                throw new ArgumentException("CustomerId is required.", nameof(request.CustomerId));
-            }
-
-            if (request.TotalAmount < 0)
-            {
-                throw new ArgumentOutOfRangeException(nameof(request.TotalAmount), "TotalAmount cannot be negative.");
-            }
 
             var order = new Order
             {
@@ -53,36 +45,35 @@ namespace PaymentsCRUD.src.Modules.Orders.Services
 
             _logger.LogInformation("Adding order with public id {OrderPublicId} for customer {CustomerId}", order.PublicId, order.CustomerId);
 
-            try
+            using (var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
             {
-                using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
-
                 _ordersDbContext.Add(order);
                 await _ordersDbContext.SaveChangesAsync(cancellationToken);
 
-                await ReserveInventoryAsync(order, cancellationToken);
-                await CreatePaymentAsync(order, cancellationToken);
+                var inventoryResult = await ReserveInventoryAsync(order, cancellationToken);
+                var paymentResult = await CreatePaymentAsync(order, cancellationToken);
+
+                if (inventoryResult.IsFailure)
+                {
+                    return Result<string>.Failure(inventoryResult.Error!);
+                }
+
+                if (paymentResult.IsFailure)
+                {
+                    return Result<string>.Failure(paymentResult.Error!);
+                }
+
                 order.Status = OrderStatus.PaymentProcessed;
                 await _ordersDbContext.SaveChangesAsync(cancellationToken);
                 scope.Complete();
             }
-            catch
-            {
-                await MarkOrderFailedAsync(order, cancellationToken);
-                throw;
-            }
 
-            return order.PublicId;
+            return Result<string>.Success(order.PublicId);
         }
 
-        private async Task ReserveInventoryAsync(Order order, CancellationToken cancellationToken)
+        private async Task<Result> ReserveInventoryAsync(Order order, CancellationToken cancellationToken)
         {
-            if (order is null)
-            {
-                throw new ArgumentNullException(nameof(order));
-            }
-
-            await _inventoryService.AddInventoryItemAsync(new InventoryItem
+            var result = await _inventoryService.AddInventoryItemAsync(new InventoryItem
             {
                 PublicId = _externalIdGenerator.Create(),
                 ProductId = order.Id,
@@ -91,64 +82,58 @@ namespace PaymentsCRUD.src.Modules.Orders.Services
                 LastUpdated = DateTime.UtcNow,
                 RowVersion = Array.Empty<byte>()
             }, cancellationToken);
+
+            return result.IsSuccess
+                ? Result.Success()
+                : Result.Failure(result.Error!);
         }
 
-        private async Task CreatePaymentAsync(Order order, CancellationToken cancellationToken)
+        private async Task<Result> CreatePaymentAsync(Order order, CancellationToken cancellationToken)
         {
-            if (order is null)
-            {
-                throw new ArgumentNullException(nameof(order));
-            }
-
-            await _paymentService.AddPaymentAsync(new Payment
+            var result = await _paymentService.AddPaymentAsync(new Payment
             {
                 PublicId = _externalIdGenerator.Create(),
                 OrderId = order.Id,
                 TotalAmount = order.TotalAmount,
                 RowVersion = Array.Empty<byte>()
             }, cancellationToken);
+
+            return result.IsSuccess
+                ? Result.Success()
+                : Result.Failure(result.Error!);
         }
 
-        private async Task MarkOrderFailedAsync(Order order, CancellationToken cancellationToken)
+        public async Task<Result<Order>> GetOrderByIdAsync(long id, CancellationToken cancellationToken = default)
         {
-            if (order is null)
-            {
-                return;
-            }
+            var order = await _ordersDbContext.Orders.FirstOrDefaultAsync(o => o.Id == id, cancellationToken);
 
-            order.Status = OrderStatus.Failed;
-
-            _ordersDbContext.Entry(order).State = EntityState.Modified;
-
-            try
-            {
-                await _ordersDbContext.SaveChangesAsync(cancellationToken);
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                _logger.LogWarning("Order {OrderPublicId} could not be updated to Failed because it was modified concurrently.", order.PublicId);
-            }
+            return order is null
+                ? Result<Order>.Failure(ResultError.NotFound($"Order '{id}' was not found."))
+                : Result<Order>.Success(order);
         }
 
-        public async Task<Order?> GetOrderByIdAsync(long id, CancellationToken cancellationToken = default)
+        public async Task<Result<Order>> GetOrderByPublicIdAsync(string publicId, CancellationToken cancellationToken = default)
         {
-            return await _ordersDbContext.Orders.FirstOrDefaultAsync(o => o.Id == id, cancellationToken);
+            var order = await _ordersDbContext.Orders.FirstOrDefaultAsync(o => o.PublicId == publicId, cancellationToken);
+
+            return order is null
+                ? Result<Order>.Failure(ResultError.NotFound($"Order '{publicId}' was not found."))
+                : Result<Order>.Success(order);
         }
 
-        public async Task<Order?> GetOrderByPublicIdAsync(string publicId, CancellationToken cancellationToken = default)
+        public async Task<Result> CompleteAsync(long id, CancellationToken cancellationToken = default)
         {
-            return await _ordersDbContext.Orders.FirstOrDefaultAsync(o => o.PublicId == publicId, cancellationToken);
-        }
+            var orderResult = await GetOrderByIdAsync(id, cancellationToken);
 
-        public async Task CompleteAsync(long id, CancellationToken cancellationToken = default)
-        {
-            var order = await GetOrderByIdAsync(id, cancellationToken);
-
-            if (order != null)
+            if (orderResult.IsFailure)
             {
-                order.Status = OrderStatus.Completed;
-                await _ordersDbContext.SaveChangesAsync(cancellationToken);
+                return Result.Failure(orderResult.Error!);
             }
+
+            var order = orderResult.Value!;
+            order.Status = OrderStatus.Completed;
+            await _ordersDbContext.SaveChangesAsync(cancellationToken);
+            return Result.Success();
         }
     }
 }
